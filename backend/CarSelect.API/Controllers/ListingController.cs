@@ -98,20 +98,34 @@ public class ListingController : ControllerBase
     [HttpPut("{listingId}")]
     public async Task<ActionResult<ListingResponseContract>> UpdateListingAsync([FromRoute] Guid listingId, [FromBody] ListingRequestContract updateListing)
     {
-        // get the current user's ID from the JWT joken
-        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        try
+        {
+            // we check the owner of the stored listing, not the SellerId from the request body
+            // because the caller can put anything in the body
+            var toUpdateListing = await _listingService.GetListingByIdAsync(listingId);
 
-        if (currentUserId == null)
-            return Unauthorized(); // 401 - user is not logged in and can't change a listing
+            // get the current user's ID from the JWT joken
+            var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
 
-        if (currentUserId != updateListing.SellerId.ToString())
-            return Forbid(); // 403 - user is not allowed to change a listing that they don't own
+            if (currentUserId == null)
+                return Unauthorized(); // 401 - user is not logged in and can't change a listing
 
-        var convertModel = ListingApiMapper.MapToDomein(updateListing);
-        convertModel.Id = listingId;
-        var result = await _listingService.UpdateListingAsync(convertModel);
+            if (currentUserId != toUpdateListing.SellerId.ToString())
+                return Forbid(); // 403 - user is not allowed to change a listing that they don't own
 
-        return Ok(ListingApiMapper.MapToContract(result));
+            var convertModel = ListingApiMapper.MapToDomein(updateListing);
+            convertModel.Id = listingId;
+            // the owner and the car of a listing can't be changed, so we keep the stored values
+            convertModel.SellerId = toUpdateListing.SellerId;
+            convertModel.CarId = toUpdateListing.CarId;
+            var result = await _listingService.UpdateListingAsync(convertModel);
+
+            return Ok(ListingApiMapper.MapToContract(result));
+        }
+        catch (NotFoundException nfe)
+        {
+            return NotFound(nfe.Message);
+        }
     }
     [Authorize("WritePolicy")]
     [HttpDelete("{listingId}")]
@@ -189,6 +203,25 @@ public class ListingController : ControllerBase
         if (files == null || !files.Any())
             return BadRequest("No File(s) Provided");
 
+        try
+        {
+            // only the owner of the listing is allowed to add images to it
+            var listing = await _listingService.GetListingByIdAsync(listingId);
+
+            // get the current user's ID from the JWT joken
+            var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+            if (currentUserId == null)
+                return Unauthorized(); // 401 - user is not logged-in
+
+            if (currentUserId != listing.SellerId.ToString())
+                return Forbid(); // 403 - user is not allowed to change
+        }
+        catch (NotFoundException nfe)
+        {
+            return NotFound(nfe.Message);
+        }
+
         List<CarImageResponseContract> carImages = new();
 
         foreach (CarImageRequestContract file in files)
@@ -205,6 +238,25 @@ public class ListingController : ControllerBase
     [HttpPut("{listingId}/images/{imageId}")]
     public async Task<ActionResult<CarImageResponseContract>> UpdateCarImageToMainImage([FromRoute] Guid listingId, [FromRoute] Guid imageId)
     {
+        try
+        {
+            // only the owner of the listing is allowed to change its main image
+            var listing = await _listingService.GetListingByIdAsync(listingId);
+
+            // get the current user's ID from the JWT joken
+            var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+            if (currentUserId == null)
+                return Unauthorized(); // 401 - user is not logged-in
+
+            if (currentUserId != listing.SellerId.ToString())
+                return Forbid(); // 403 - user is not allowed to change
+        }
+        catch (NotFoundException nfe)
+        {
+            return NotFound(nfe.Message);
+        }
+
         var result = await _carImageService.SetMainImageAsync(listingId, imageId);
 
         return CarImageApiMapper.MapToContract(result);
@@ -255,7 +307,8 @@ public class ListingController : ControllerBase
             if (currentUserId != toDeleteListing.SellerId.ToString())
                 return Forbid(); // 403 - user is not allowed to change
 
-            await _listingService.DeletelistingById(listingId);
+            // only the images are removed, the listing and its car stay
+            await _carImageService.DeleteAllImagesByListingIdAsync(listingId);
             return Ok();
         }
         catch (NotFoundException nfe)

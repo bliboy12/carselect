@@ -58,6 +58,12 @@ public class UserController : ControllerBase
     [Authorize("WritePolicy")]
     public async Task<ActionResult<UserResponseContract>> UpdateUserAsync([FromRoute] Guid id, [FromBody] UserRequestContract updateUser)
     {
+        var currentUserId = User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+
+        // users are only allowed to update their own profile
+        if (currentUserId != id.ToString())
+            return Forbid();
+
         var user = await _userManager.FindByIdAsync(id.ToString());
         if (user == null)
             return NotFound($"User with id {id} not found");
